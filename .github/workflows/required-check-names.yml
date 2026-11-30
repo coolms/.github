@@ -11,6 +11,11 @@ on:
   push:
     branches: [main, develop]
 
+# A newer push to the same branch or pull request cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -18,6 +23,7 @@ jobs:
   names:
     name: Required check names still produced
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - run: python3 .github/scripts/check-required-names.py
