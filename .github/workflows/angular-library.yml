@@ -45,6 +45,8 @@ jobs:
     # pull request in core-angular was BLOCKED. The mode is on the install step.
     name: Node ${{ matrix.node }}
     runs-on: ubuntu-latest
+    # About twice its usual time (1.4 minutes at most): a hung job ends here, not at the six-hour default.
+    timeout-minutes: 5
     env:
       RESOLVE: ${{ inputs.resolve != '' && inputs.resolve || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'latest' || 'lockfile') }}
 
