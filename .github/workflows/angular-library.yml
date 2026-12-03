@@ -36,7 +36,7 @@ jobs:
   # The committed lockfile's advisories against the package's list (npm-advisories.yml). On every push, pull request
   # and the weekly schedule, so an advisory published in a quiet week is still found.
   advisories:
-    uses: coolms/.github/.github/workflows/npm-advisories.yml@c41493d284b08ff41158b23ce4383c46cc6a6fbb # develop 2026-12-01
+    uses: coolms/.github/.github/workflows/npm-advisories.yml@ae68f463e29ea49aa9d46513b6871aa42e3178db # develop 2026-12-03
 
   build:
     # !! The job's name is what branch protection requires (`ci / Node 22`,
