@@ -85,8 +85,17 @@ jobs:
            * docs are ASCII only (no dash, curly quote, ellipsis, arrow, emoji or non-breaking space) and use no "--" as a dash; a
            * comment also names no phase, prompt or step, no ADR and no tracker number.
            */
-          export function breaks(text, doc = false) {
+          /** An ESLint directive (eslint-disable, -line, -next-line, eslint-enable): its first double hyphen is syntax. */
+          export const DIRECTIVE = /^\s*eslint-(disable|enable)(-next-line|-line)?\b/;
+
+          export function breaks(text, doc = false, directiveSeen = false) {
               const out = [];
+              // The first double hyphen of a directive (between its rules and the reason) is ESLint's syntax, not a dash; any
+              // later one is the reason's own and is judged.
+              if (!doc && !directiveSeen && DIRECTIVE.test(text) && text.includes(' -- ')) {
+                  const at = text.indexOf(' -- ');
+                  return breaks(text.slice(0, at) + ' ' + text.slice(at + 4), doc, true);
+              }
               const wide = text.match(/[^\x00-\x7F]/u);
               if (wide) out.push(`a non-ASCII character (${wide[0]} U+${wide[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')})`);
               if (/(^|\s)--(\s|$)/.test(text)) out.push('"--" as a dash');
