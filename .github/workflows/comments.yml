@@ -1,0 +1,294 @@
+name: Comments and docs
+
+# Comments and docs are ASCII only and use no "--" as a dash; a comment says what the code does, never its history: no
+# phase, prompt or step identifier, no ADR and no tracker number. The check reads the comments of the paths a caller
+# names (TS/JS, SCSS/CSS, HTML, PHP, YAML, DTMPL) and its markdown docs line by line; code and strings are never read.
+# The lines that broke the rule when a repository began are in its own baseline (check-comments.baseline.json at its
+# root), which only shrinks: a line no longer found fails until it is struck off, and one added against develop fails.
+# Exit 0 CLEAR, 1 FOUND, 2 UNEVALUABLE: the job fails on both 1 and 2.
+#
+# The script is a byte-for-byte copy of check-comments.mjs, rendered into this file. Do not edit it here.
+#
+# Call it PINNED to a commit of this repository:
+#
+#   comments:
+#     uses: coolms/.github/.github/workflows/comments.yml@<40-character commit>
+#     with:
+#       paths: src README.md CHANGELOG.md
+#
+# It reads the repository's contents and develop's copy of the baseline, and nothing else.
+
+on:
+  workflow_call:
+    inputs:
+      paths:
+        description: The folders and files whose comments and docs are read, space-separated.
+        type: string
+        default: src README.md CHANGELOG.md
+      baseline:
+        description: The repository's baseline, from its root.
+        type: string
+        default: check-comments.baseline.json
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Comments and docs are ASCII and tell no history
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Develop's baseline, to refuse an addition
+        run: |
+          git fetch --no-tags --depth=1 origin develop:refs/remotes/origin/develop || echo "no develop branch; the baseline begins here"
+
+      - name: The check
+        env:
+          PATHS: ${{ inputs.paths }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          cat > "$RUNNER_TEMP/check-comments.mjs" <<'COMMENTS_CHECK'
+          #!/usr/bin/env node
+          // Comments say what the code does, never its history (2026-12-07).
+          //
+          // WHAT FAILS (FOUND), in a comment (// ..., /* ... */ and docblocks, <!-- ... --> in templates) of a source file under
+          // the folders given (.ts, .tsx, .js, .mjs, .html, .scss, .css; never node_modules, dist or a generated file):
+          //   * a phase, prompt or step identifier: Phase F.14c-2, Prompt 32, Step 4, Stage 2, Batch 3, Wave 1, a Greek-letter
+          //     step such as γ.8;
+          //   * an ADR number (ADR and its number) or a tracker number (# and four or more digits, or "row" and a number);
+          //   * "--" used as a dash: two hyphens with a space on either side (a flag such as --force or a custom property such as
+          //     --cms-space-4 names a thing, and passes).
+          //
+          // THE BASELINE (check-comments.baseline.json beside this script): the comment lines that broke the rule the day the
+          // check came in, as `file<TAB>the line's comment text`, so a line keeps its entry when the code around it moves. It only
+          // shrinks: a line no longer found is FOUND as stale until it is struck off; with --base <git ref>, an entry the base's
+          // list does not hold is FOUND as added.
+          //
+          // Exit: 0 CLEAR, 1 FOUND, 2 UNEVALUABLE (no source read).
+          // Run: node check-comments.mjs [--base origin/develop] [--baseline <file>] [--write-baseline] [--count] [--root <repo>] <folder or file>...
+          import { execFileSync } from 'node:child_process';
+          import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+          import { dirname, join, relative, resolve } from 'node:path';
+          import { fileURLToPath } from 'node:url';
+
+          const HERE = dirname(fileURLToPath(import.meta.url));
+          const DEFAULT_BASELINE = join(HERE, 'check-comments.baseline.json');
+          const SOURCE = /\.(ts|tsx|js|mjs|cjs|html|scss|css|php|ya?ml|dtmpl|md)$/;
+
+          /**
+           * What breaks the rule in one comment line (or, for a doc, one line of it): the reasons, empty when none. Comments and
+           * docs are ASCII only (no dash, curly quote, ellipsis, arrow, emoji or non-breaking space) and use no "--" as a dash; a
+           * comment also names no phase, prompt or step, no ADR and no tracker number.
+           */
+          export function breaks(text, doc = false) {
+              const out = [];
+              const wide = text.match(/[^\x00-\x7F]/u);
+              if (wide) out.push(`a non-ASCII character (${wide[0]} U+${wide[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')})`);
+              if (/(^|\s)--(\s|$)/.test(text)) out.push('"--" as a dash');
+              if (doc) return out;
+              if (/\b(Phase|Prompt|Step|Stage|Batch|Wave|Sprint|Milestone)\s+[A-Z]?\d+[A-Za-z]?(?:[.\-]\d+[A-Za-z]?)*\b/.test(text)
+                  || /\bPhase\s+[A-Z](?:\.\d+[A-Za-z]?(?:-\d+)?)?\b/.test(text)
+                  || /(^|[\s(])[α-ωΑ-Ω]\.?\d+\b/.test(text)) out.push('a phase, prompt or step identifier');
+              if (/\bADR[-\s]?\d+/i.test(text)) out.push('an ADR number');
+              if (/\brow\s*#?\d{3,}\b|(^|[\s(])#\d{4,}\b/i.test(text)) out.push('a tracker number');
+              return out;
+          }
+
+          /** Every comment line in one source, each with its line number: line comments, block comments and docblocks, markup comments. */
+          export function commentLines(src, file) {
+              const out = [];
+              const lineAt = (i) => src.slice(0, i).split('\n').length;
+              const push = (body, start) => {
+                  body.split('\n').forEach((l, k) => {
+                      const text = l.replace(/^\s*\*+\s?/, '').replace(/^\s*\/\/+\s?/, '').trim();
+                      if (text !== '') out.push({ text, line: lineAt(start) + k });
+                  });
+              };
+              if (/\.html$/.test(file)) {
+                  for (const m of src.matchAll(/<!--([\s\S]*?)-->/g)) push(m[1], m.index);
+                  return out;
+              }
+              if (/\.dtmpl$/.test(file)) {
+                  for (const m of src.matchAll(/\{comment\}([\s\S]*?)\{\/comment\}/g)) push(m[1], m.index);
+                  for (const m of src.matchAll(/<!--([\s\S]*?)-->/g)) push(m[1], m.index);
+                  return out;
+              }
+              if (/\.ya?ml$/.test(file)) {
+                  src.split('\n').forEach((l, k) => {
+                      // A whole-line comment, or one after a value on a line that holds no quote (a # inside a string is not one).
+                      const m = /^\s*#(.*)$/.exec(l) ?? (/['"]/.test(l) ? null : /\s#\s(.*)$/.exec(l));
+                      if (m && m[1].trim() !== '') out.push({ text: m[1].trim(), line: k + 1 });
+                  });
+                  return out;
+              }
+              let i = 0;
+              while (i < src.length) {
+                  const c = src[i];
+                  // A PHP line comment with #, never an attribute (#[...]).
+                  if (c === '#' && /\.php$/.test(file) && src[i + 1] !== '[') {
+                      const e = src.indexOf('\n', i);
+                      const end = e === -1 ? src.length : e;
+                      push(src.slice(i + 1, end), i);
+                      i = end;
+                      continue;
+                  }
+                  if (c === '/' && src[i + 1] === '/' && src[i - 1] !== ':') {
+                      const e = src.indexOf('\n', i);
+                      const end = e === -1 ? src.length : e;
+                      push(src.slice(i + 2, end), i);
+                      i = end;
+                      continue;
+                  }
+                  if (c === '/' && src[i + 1] === '*') {
+                      const e = src.indexOf('*/', i + 2);
+                      const end = e === -1 ? src.length : e;
+                      push(src.slice(i + 2, end), i);
+                      i = end + 2;
+                      continue;
+                  }
+                  // A regex literal (after an operator, a bracket, a comma or a keyword) is code: skipped whole.
+                  if (c === '/' && !/\.php$/.test(file)) {
+                      const before = src.slice(Math.max(0, i - 40), i).trimEnd();
+                      if (before === '' || /[(,=:[!&|?{};+\-*%<>~^]$/.test(before) || /\b(return|typeof|case|in|of|void|delete)$/.test(before)) {
+                          let j = i + 1;
+                          let inClass = false;
+                          while (j < src.length && src[j] !== '\n') {
+                              if (src[j] === '\\') { j += 2; continue; }
+                              if (src[j] === '[') inClass = true;
+                              else if (src[j] === ']') inClass = false;
+                              else if (src[j] === '/' && !inClass) break;
+                              j += 1;
+                          }
+                          i = j + 1;
+                          continue;
+                      }
+                  }
+                  if (c === '<' && src.startsWith('<!--', i)) {
+                      const e = src.indexOf('-->', i + 4);
+                      const end = e === -1 ? src.length : e;
+                      push(src.slice(i + 4, end), i);
+                      i = end + 3;
+                      continue;
+                  }
+                  if (c === "'" || c === '"' || c === '`') {
+                      // Strings are not comments; a template literal's markup comments are (a component's template).
+                      let j = i + 1;
+                      while (j < src.length && src[j] !== c && (c === '`' || src[j] !== '\n')) {
+                          if (src[j] === '\\') { j += 2; continue; }
+                          if (c === '`' && src.startsWith('<!--', j)) {
+                              const e = src.indexOf('-->', j + 4);
+                              const end = e === -1 ? src.length : e;
+                              push(src.slice(j + 4, end), j);
+                              j = end + 3;
+                              continue;
+                          }
+                          j += 1;
+                      }
+                      i = j + 1;
+                      continue;
+                  }
+                  i += 1;
+              }
+              return out;
+          }
+
+          function files(dir) {
+              const out = [];
+              if (!existsSync(dir)) return out;
+              if (!statSync(dir).isDirectory()) return SOURCE.test(dir) ? [dir] : [];
+              for (const name of readdirSync(dir)) {
+                  if (name === 'node_modules' || name === 'dist' || name === '.angular' || name.startsWith('.')) continue;
+                  const p = join(dir, name);
+                  if (statSync(p).isDirectory()) out.push(...files(p));
+                  else if (SOURCE.test(name) && !/\.generated\.|\.min\./.test(name)) out.push(p);
+              }
+              return out;
+          }
+
+          /** The comment lines that break the rule, as `file<TAB>text` keys, each with its reasons and line. */
+          export function findings(dirs, root) {
+              const out = new Map();
+              let read = 0;
+              for (const d of dirs) {
+                  for (const f of files(d)) {
+                      read += 1;
+                      const at = relative(root, f).split('\\').join('/');
+                      const src = readFileSync(f, 'utf8');
+                      // A doc is read whole, line by line; a source file by its comments.
+                      const doc = /\.md$/.test(f);
+                      const lines = doc
+                          ? src.split('\n').map((l, k) => ({ text: l.trim(), line: k + 1 })).filter((l) => l.text !== '')
+                          : commentLines(src, f);
+                      for (const c of lines) {
+                          const why = breaks(c.text, doc);
+                          if (why.length) out.set(`${at}\t${c.text}`, { why: why.join(', '), line: c.line });
+                      }
+                  }
+              }
+              return { out, read };
+          }
+
+          function main(argv) {
+              const write = argv.includes('--write-baseline');
+              const count = argv.includes('--count');
+              const b = argv.indexOf('--base');
+              const base = b !== -1 ? argv[b + 1] : null;
+              const r = argv.indexOf('--root');
+              const root = r !== -1 ? resolve(argv[r + 1]) : process.cwd();
+              // The list beside this script, or the calling repository's own (--baseline, from the directory it runs in).
+              const bl = argv.indexOf('--baseline');
+              const BASELINE = bl !== -1 ? resolve(argv[bl + 1]) : DEFAULT_BASELINE;
+              const dirs = argv.filter((a, i) => !a.startsWith('--') && !['--base', '--root', '--baseline'].includes(argv[i - 1])).map((d) => resolve(d));
+              const { out: found, read } = findings(dirs, root);
+              if (read === 0) { console.log('UNEVALUABLE -- no source read'); return 2; }
+              if (count) {
+                  const per = new Map();
+                  for (const v of found.values()) {
+                      for (const w of v.why.split(/, (?=a |an |")/)) {
+                          const kind = w.startsWith('a non-ASCII') ? 'non-ASCII' : w;
+                          per.set(kind, (per.get(kind) ?? 0) + 1);
+                      }
+                  }
+                  console.log(`${found.size} comment line(s) in ${read} file(s): ${[...per].map(([k, n]) => `${n} ${k}`).join('; ')}`);
+                  return 0;
+              }
+              if (write) {
+                  writeFileSync(BASELINE, JSON.stringify([...found.keys()].sort(), null, 1) + '\n');
+                  console.log(`baseline written: ${found.size} comment line(s)`);
+                  return 0;
+              }
+              const baseline = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf8')) : [];
+              const held = new Set(baseline);
+              const fresh = [...found.keys()].filter((k) => !held.has(k));
+              const stale = baseline.filter((k) => !found.has(k));
+              let added = [];
+              if (base) {
+                  try {
+                      const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
+                      const inGit = relative(top, BASELINE).split('\\').join('/');
+                      const before = new Set(JSON.parse(execFileSync('git', ['show', `${base}:${inGit}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })));
+                      added = baseline.filter((k) => !before.has(k));
+                  } catch { /* the list begins here */ }
+              }
+              if (fresh.length || stale.length || added.length) {
+                  console.log('FOUND -- a comment tells history, or uses "--" as a dash:');
+                  for (const k of fresh) { const [f, t] = k.split('\t'); const v = found.get(k); console.log(`  ${f}:${v.line}: "${t}" -- ${v.why}`); }
+                  for (const k of stale) console.log(`  stale on the baseline (strike it off): ${k.replace('\t', ': ')}`);
+                  for (const k of added) console.log(`  added to the baseline, which only shrinks: ${k.replace('\t', ': ')}`);
+                  return 1;
+              }
+              console.log(`CLEAR -- no new comment tells history or uses "--" as a dash; ${baseline.length} on the baseline (${read} files)`);
+              return 0;
+          }
+
+          if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main(process.argv.slice(2)));
+          COMMENTS_CHECK
+          base=""
+          git rev-parse --verify -q refs/remotes/origin/develop >/dev/null && base="--base origin/develop"
+          # shellcheck disable=SC2086
+          node "$RUNNER_TEMP/check-comments.mjs" --root . --baseline "$BASELINE" $base $PATHS
