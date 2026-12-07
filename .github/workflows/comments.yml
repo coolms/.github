@@ -56,7 +56,7 @@ jobs:
           // Comments say what the code does, never its history (2026-12-07).
           //
           // WHAT FAILS (FOUND), in a comment (// ..., /* ... */ and docblocks, <!-- ... --> in templates) of a source file under
-          // the folders given (.ts, .tsx, .js, .mjs, .html, .scss, .css, .php, .yaml, .dtmpl; never node_modules, dist or a
+          // the folders given (.ts, .tsx, .js, .mjs, .html, .scss, .css, .php, .yaml, .dtmpl, .py, .sh; never node_modules, dist or a
           // generated file), and in markdown docs line by line (their non-ASCII characters and "--" only):
           //   * a phase, prompt or step identifier: the word Phase, Prompt, Step, Stage, Batch, Wave, Sprint or Milestone with
           //     its number or code after it, or a Greek letter with a number (gamma.8);
@@ -78,7 +78,7 @@ jobs:
 
           const HERE = dirname(fileURLToPath(import.meta.url));
           const DEFAULT_BASELINE = join(HERE, 'check-comments.baseline.json');
-          const SOURCE = /\.(ts|tsx|js|mjs|cjs|html|scss|css|php|ya?ml|dtmpl|md)$/;
+          const SOURCE = /\.(ts|tsx|js|mjs|cjs|html|scss|css|php|ya?ml|dtmpl|md|py|sh)$/;
 
           /**
            * What breaks the rule in one comment line (or, for a doc, one line of it): the reasons, empty when none. Comments and
@@ -99,6 +99,97 @@ jobs:
               return out;
           }
 
+          /** Python: # comments outside strings, and docstrings. */
+          export function pythonSpans(src) {
+              const spans = [];
+              let i = 0;
+              let lineStart = true;
+              // Brackets open outside strings and comments: a string standing alone inside them is data, never a docstring.
+              let depth = 0;
+              while (i < src.length) {
+                  const c = src[i];
+                  if (c === '\n') { lineStart = true; i += 1; continue; }
+                  if (c === ' ' || c === '\t') { i += 1; continue; }
+                  if (c === '#') {
+                      const e = src.indexOf('\n', i);
+                      const end = e === -1 ? src.length : e;
+                      spans.push([i + 1, end]);
+                      i = end;
+                      continue;
+                  }
+                  // A string, with an optional prefix (r, b, f, u and their pairs).
+                  const m = /^([rRbBuUfF]{0,2})('''|"""|'|")/.exec(src.slice(i, i + 5));
+                  if (m && (m[1] === '' || /[^\w]/.test(src[i - 1] ?? ' '))) {
+                      const q = m[2];
+                      const open = i + m[0].length;
+                      let j = open;
+                      while (j < src.length) {
+                          if (src[j] === '\\') { j += 2; continue; }
+                          if (src.startsWith(q, j)) break;
+                          if (q.length === 1 && src[j] === '\n') break;
+                          j += 1;
+                      }
+                      // A docstring: triple-quoted, the first thing on its line, nothing but a line end after it, no bracket open.
+                      if (q.length === 3 && lineStart && depth === 0) {
+                          const after = src.slice(j + 3, src.indexOf('\n', j + 3) === -1 ? src.length : src.indexOf('\n', j + 3));
+                          if (after.trim() === '') spans.push([open, j]);
+                      }
+                      i = Math.min(src.length, j + q.length);
+                      lineStart = false;
+                      continue;
+                  }
+                  if ('([{'.includes(c)) depth += 1;
+                  else if (')]}'.includes(c)) depth = Math.max(0, depth - 1);
+                  lineStart = false;
+                  i += 1;
+              }
+              return spans;
+          }
+
+          /**
+           * Shell: # comments outside quotes, at a line's start or after a space. The quote state runs across lines (a string
+           * may span several), and a heredoc's body (from a line with <<WORD, <<'WORD', <<"WORD" or <<-WORD to the line that is
+           * WORD, tabs before it allowed with <<-) is data, never read. Never the first line's #!, $# or ${#x}.
+           */
+          export function shellSpans(src) {
+              const spans = [];
+              const lines = src.split('\n');
+              let off = 0;
+              let quote = null;
+              let heredoc = null;
+              lines.forEach((line, k) => {
+                  if (heredoc !== null) {
+                      const body = heredoc.tabs ? line.replace(/^\t+/, '') : line;
+                      if (body === heredoc.word) heredoc = null;
+                      off += line.length + 1;
+                      return;
+                  }
+                  if (k === 0 && line.startsWith('#!')) { off += line.length + 1; return; }
+                  let pending = null;
+                  for (let j = 0; j < line.length; j++) {
+                      const c = line[j];
+                      if (quote) {
+                          if (c === '\\' && quote === '"') { j += 1; continue; }
+                          if (c === quote) quote = null;
+                          continue;
+                      }
+                      if (c === '\\') { j += 1; continue; }
+                      if (c === "'" || c === '"') { quote = c; continue; }
+                      if (c === '<' && line[j + 1] === '<' && line[j + 2] !== '<' && line[j - 1] !== '<') {
+                          const m = /^<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/.exec(line.slice(j));
+                          if (m) { pending = { word: m[3], tabs: m[1] === '-' }; j += m[0].length - 1; continue; }
+                      }
+                      if (c === '#' && (j === 0 || /\s/.test(line[j - 1]))) {
+                          spans.push([off + j + 1, off + line.length]);
+                          break;
+                      }
+                  }
+                  if (pending !== null) heredoc = pending;
+                  off += line.length + 1;
+              });
+              return spans;
+          }
+
           /** Every comment line in one source, each with its line number: line comments, block comments and docblocks, markup comments. */
           export function commentLines(src, file) {
               const out = [];
@@ -116,6 +207,10 @@ jobs:
               if (/\.dtmpl$/.test(file)) {
                   for (const m of src.matchAll(/\{comment\}([\s\S]*?)\{\/comment\}/g)) push(m[1], m.index);
                   for (const m of src.matchAll(/<!--([\s\S]*?)-->/g)) push(m[1], m.index);
+                  return out;
+              }
+              if (/\.(py|sh)$/.test(file)) {
+                  for (const [a, b] of (/\.py$/.test(file) ? pythonSpans(src) : shellSpans(src))) push(src.slice(a, b), a);
                   return out;
               }
               if (/\.ya?ml$/.test(file)) {
